@@ -17,7 +17,7 @@ import * as arrow from "./pixelfx/src/fx/projectiles/arrow.js";
 import * as magicMissile from "./pixelfx/src/fx/projectiles/magic-missile.js";
 
 const W = 320, H = 132, GROUND = 114;
-const ALLY_X = [120, 94, 68, 42], ENEMY_X = [206, 242, 278];
+const ALLY_X = [132, 112, 92, 72, 52, 32], ENEMY_X = [196, 222, 248, 274, 300];
 
 /* ---------- 겉모습 ---------- */
 // 아군: 라이브러리의 기본 캐릭터(24x38)를 직업 색으로 물들인다
@@ -58,21 +58,22 @@ let canvas = null, ctx = null, frame = null, img = null, raf = 0, last = 0, cloc
 let units = new Map(), fxs = [], movers = [], timers = [], pending = [], banner = null, shakeUntil = 0, mode = "HUNT";
 const C = {}; // 자주 쓰는 색 (hex()는 라이브러리의 색 형식으로 바꿔 준다)
 
-function setup() {
-  canvas = document.getElementById("bt-stage"); if (!canvas) return false;
-  if (!ctx) { ctx = canvas.getContext("2d"); frame = createFrame(W, H); img = new ImageData(W, H);
+function setup(canvasId) {
+  const el = document.getElementById(canvasId || "bt-stage"); if (!el) return false;
+  if (el !== canvas) { if (canvas) canvas.style.transform = ""; canvas = el; ctx = canvas.getContext("2d"); }
+  if (!frame) { frame = createFrame(W, H); img = new ImageData(W, H);
     Object.assign(C, { bg: hex("#0f1222"), sky: hex("#151a2e"), ground: hex("#1b2233"), edge: hex("#3a4a6a"), sod: hex("#263047"), white: hex("#ffffff"), red: hex("#ff6b6b"), dark: hex("#0b0d18"), hpA: hex("#5fb57f"), hpE: hex("#e05545"), hpBack: hex("#2b2f4a"), gold: hex("#ffd84a"), bad: hex("#ff8a80"), inv: hex("#2a1620") }); }
   return true;
 }
 const after = (sec, fn) => timers.push({ at: clock + sec, fn });
 const addFx = (mod, o) => { const f = createFx(mod, o); fxs.push(f); return f; };
 
-function begin({ allies, enemies, mode: m }) {
-  if (!setup()) return;
+function begin({ allies, enemies, mode: m, canvasId, keepOrder }) {
+  if (!setup(canvasId)) return;
   units = new Map(); fxs = []; movers = []; timers = []; pending = []; banner = null; mode = m || "HUNT";
-  const order = [...allies].sort((a, b) => (a.role === "전사" ? 0 : 1) - (b.role === "전사" ? 0 : 1));
-  order.forEach((h, i) => units.set("a_" + h.id, { id: "a_" + h.id, side: "ally", x: ALLY_X[i % 4], y: GROUND + (i % 2 ? 4 : 0), role: h.role, pal: heroPal(h.role, h.star), hp: h.hp, maxHp: h.maxHp, alpha: 1, flash: 0, shake: 0, lunge: -9 }));
-  enemies.forEach((e, i) => { const look = monsterLook(e.name); units.set(e.id, { id: e.id, side: "enemy", x: ENEMY_X[i % 3], y: GROUND + (i % 2 ? 4 : 0), rows: look.rows, pal: look.pal, scale: e.isBoss ? 3 : 2, hp: e.hp, maxHp: e.maxHp, alpha: 1, flash: 0, shake: 0, lunge: -9 }); });
+  const order = keepOrder ? allies : [...allies].sort((a, b) => (a.role === "전사" ? 0 : 1) - (b.role === "전사" ? 0 : 1));
+  order.forEach((h, i) => units.set("a_" + h.id, { id: "a_" + h.id, side: "ally", x: ALLY_X[i % ALLY_X.length], y: GROUND + (i % 2 ? 4 : 0), role: h.role, pal: heroPal(h.role, h.star), hp: h.hp, maxHp: h.maxHp, alpha: 1, flash: 0, shake: 0, lunge: -9 }));
+  enemies.forEach((e, i) => { const look = monsterLook(e.name); units.set(e.id, { id: e.id, side: "enemy", x: ENEMY_X[i % ENEMY_X.length], y: GROUND + (i % 2 ? 4 : 0), rows: look.rows, pal: look.pal, scale: e.isBoss ? 3 : 2, hp: e.hp, maxHp: e.maxHp, alpha: 1, flash: 0, shake: 0, lunge: -9 }); });
   if (!raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
 }
 function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; units = new Map(); fxs = []; movers = []; timers = []; pending = []; banner = null; if (canvas) canvas.style.transform = ""; }
@@ -126,6 +127,10 @@ function play(ev) {
     addFx(damageNumber, { x: to.x, y: to.y - 34, text: "+" + ev.amt, palette: ["#0e2a24", "#14472f", "#1d6e3a", "#2f9a45", "#5cc654", "#a0e46c", "#dcffb4", "#ffffff"] });
   } else if (ev.type === "levelup") {
     if (to && !to.dead) addFx(levelUp, { x: to.x, y: to.y, text: "LEVEL UP!" });
+  } else if (ev.type === "buff") {
+    // 보호막, 가속 같은 자기 강화: 몸이 번쩍이고 글자가 뜬다
+    if (!to || to.dead) return; to.flash = clock + 0.18; to.flashCol = C.gold;
+    addFx(damageNumber, { x: to.x, y: to.y - 34, text: ev.text || "UP", palette: ["#0b1a33", "#143a6e", "#1f5fa8", "#3a8bd8", "#62c8f4", "#b8e4ff", "#e8f7ff", "#ffffff"] });
   }
 }
 
@@ -167,4 +172,4 @@ function loop(now) {
   } catch (e) { console.error("[BattleFX]", e); cancelAnimationFrame(raf); raf = 0; }
 }
 
-window.BattleFX = { begin, emit, flush, end, stop };
+window.BattleFX = { begin, emit, flush, play, end, stop };

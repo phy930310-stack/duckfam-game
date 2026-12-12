@@ -1,6 +1,7 @@
 // 덱 원정 (시험판): 롤체식 상점 + 킹스레이드식 실시간 전투.
 // - 상점: 덱에서 5장이 뜨고, 사고, 리롤하고, 같은 카드 3장이면 별이 오른다.
 // - 전투: 자리는 직업이 정한다(전사 → 궁수 → 마법사 → 사제). 각자 공격 속도대로 치고, 마나가 차면 스킬을 쓴다.
+// - 화면: 원정 중에는 화면 전체를 덮는 한 화면 배치. 스크롤 없이 무대·전장·대기석·상점이 한 번에 보인다.
 // 덕운의 기존 전투(자동 전투 출격, 침략 방어)는 건드리지 않는다. 이 파일은 사냥터에 버튼 하나를 더할 뿐이다.
 // index.html 의 HERO_TEMPLATES, STAGES, STAR_COLORS, State, Game, Battle, UI 를 그대로 쓴다.
 (function () {
@@ -147,12 +148,13 @@
   /* ---------- 행동 ---------- */
   function start(stageIdx) {
     if (Battle.active || run) return;
-    run = { idx: stageIdx, wave: 0, gold: START_GOLD, deck: buildDeck(), shop: [], board: [], bench: [], phase: "prep", battle: null, log: [], speed: 1, result: null };
+    run = { idx: stageIdx, wave: 0, gold: START_GOLD, deck: buildDeck(), shop: [], board: [], bench: [], phase: "prep", battle: null, log: [], speed: 1, result: null, sel: null };
     drawShop();
     say(`🃏 덱 원정 시작. 덱 ${run.deck.length + 5}장, 자금 ${run.gold}G. 전투는 ${WAVES}번.`);
     document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
     document.getElementById("battle-view").classList.add("hidden");
     document.getElementById("deck-view").classList.remove("hidden");
+    document.body.classList.add("dk-open"); document.documentElement.classList.add("dk-open"); previewSig = null;
     document.getElementById("btn-next-day").disabled = true;
     window.BattleFX?.stop();
     render();
@@ -180,11 +182,14 @@
     run.gold += u.cost * n; for (let i = 0; i < n; i++) run.deck.push({ cost: u.cost, tpl: u.tpl });
     render();
   }
+  function select(uid) { if (run.phase !== "prep") return; run.sel = run.sel === uid ? null : uid; render(); }
+  function moveSel() { if (run.sel != null) toggle(run.sel); }
+  function sellSel() { if (run.sel != null) sell(run.sel); }
   function fight() {
     if (run.phase !== "prep" || !run.board.length) return;
     run.shop.forEach(c => { if (c) run.deck.push(c); }); run.shop = [];
     const allies = lineup(run.board), enemies = waveEnemies(run.idx, run.wave);
-    run.battle = createBattle(allies, enemies, onEvent); run.phase = "fight";
+    run.battle = createBattle(allies, enemies, onEvent); run.phase = "fight"; run.sel = null; previewSig = null;
     say(`⚔️ ${run.wave + 1}번째 전투 시작. 아군 ${allies.length}명, 적 ${enemies.length}마리.`);
     window.BattleFX?.begin({ canvasId: "dk-stage", keepOrder: true, mode: "HUNT", allies: allies.map(u => ({ id: u.id.slice(2), role: u.role, star: u.star, hp: u.hp, maxHp: u.maxHp })), enemies: enemies.map(e => ({ id: e.id, name: e.name, isBoss: e.isBoss, hp: e.hp, maxHp: e.maxHp })) });
     render(); lastT = performance.now(); acc = 0; uiAcc = 0; if (!raf) raf = requestAnimationFrame(loop);
@@ -224,91 +229,179 @@
   function toggleSpeed() { run.speed = run.speed === 1 ? 2 : 1; render(); }
   function exit() {
     if (!run || run.phase === "fight") return;
-    run = null; window.BattleFX?.stop();
+    if (run.phase !== "over" && !confirm("원정을 포기할까요? 이번 원정에서 모은 것은 사라집니다.")) return;
+    run = null; window.BattleFX?.stop(); document.body.classList.remove("dk-open"); document.documentElement.classList.remove("dk-open");
     document.getElementById("deck-view").classList.add("hidden");
     document.getElementById("btn-next-day").disabled = false;
     UI.switchTab("tab-hunt");
   }
 
-  /* ---------- 화면 ---------- */
+  /* ---------- 화면: 스크롤 없는 한 화면 (가로가 넓으면 2단, 좁으면 세로로 쌓는다) ---------- */
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const bar = (frac, cls) => `<div class="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden"><div class="h-full ${cls}" style="width:${Math.max(0, Math.min(100, Math.round(frac * 100)))}%"></div></div>`;
-  function unitChip(u, where) {
-    const s = heroStats(u.tpl, u.star), sk = SKILLS[s.skill];
-    return `<div class="card rounded-lg p-2 ${STAR_COLORS[u.cost]}">
-      <button onclick="DeckRun.toggle(${u.uid})" class="block w-full text-left">
-        <div class="text-[11px] font-bold truncate">${"★".repeat(u.star)} ${esc(u.tpl.name)}</div>
-        <div class="text-[10px] opacity-80">${u.tpl.role} · ${u.cost}코 · 체력 ${s.maxHp} · 공격 ${s.ad}</div>
-        <div class="text-[10px] opacity-70 truncate">${sk ? sk.name : ""}</div>
-      </button>
-      <div class="flex justify-between items-center mt-1 text-[10px]"><span class="opacity-70">${where === "board" ? "누르면 대기석으로" : "누르면 전장으로"}</span><button onclick="DeckRun.sell(${u.uid})" class="btn-iron px-1.5 py-0.5 rounded">판매 +${u.cost * Math.pow(3, u.star - 1)}G</button></div>
-    </div>`;
+  const CSS = `
+html.dk-open,body.dk-open{overflow:hidden}
+#deck-view:not(.hidden){position:fixed;inset:0;z-index:60;height:100vh;height:100dvh;box-sizing:border-box;margin:0;
+  padding:6px max(8px,calc((100vw - 1180px)/2)) calc(6px + env(safe-area-inset-bottom));
+  background:#0b1020;color:#e2e8f0;font-size:11px;line-height:1.25;overflow:hidden;overscroll-behavior:contain;touch-action:manipulation;
+  display:grid;gap:6px;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto auto minmax(0,1fr);
+  grid-template-areas:"head" "stage" "units" "info" "shop" "log"}
+#deck-view *{box-sizing:border-box}
+#dk-main{display:contents}
+#dk-head{grid-area:head;display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+#dk-head .dk-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:700;color:#fde68a;font-size:13px}
+#dk-head .dk-gold{color:#fde047;font-weight:700;font-size:13px}
+#dk-time{color:#94a3b8;min-width:2.6em;text-align:right}
+.dk-hbtn{padding:6px 10px;border-radius:8px;font-size:11px;font-weight:700}
+#dk-stagebox{grid-area:stage;align-self:start;position:relative;width:100%;aspect-ratio:320/132;max-height:25dvh;background:#0f1222;border:1px solid #1e293b;border-radius:8px;overflow:hidden}
+#dk-stage{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;image-rendering:pixelated;image-rendering:crisp-edges}
+#dk-units{grid-area:units;min-width:0;min-height:0;display:flex;flex-direction:column;gap:3px}
+.dk-lab{font-weight:700;font-size:10px;display:flex;justify-content:space-between;gap:6px;white-space:nowrap;overflow:hidden}
+.dk-lab>span:last-child{font-weight:400;color:#64748b;overflow:hidden;text-overflow:ellipsis}
+.dk-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:34px;gap:4px}
+.dk-chip{display:block;width:100%;height:100%;min-width:0;border-width:1px;border-style:solid;border-radius:6px;padding:3px 5px;text-align:left;overflow:hidden}
+.dk-plain{background:#111827;border-color:#334155;color:#e2e8f0}
+.dk-chip.sel{outline:2px solid #fbbf24;outline-offset:-1px}
+.dk-chip.empty{border-style:dashed;border-color:#334155;color:#475569;background:transparent;display:flex;align-items:center;justify-content:center;font-size:10px}
+.dk-chip.dead{opacity:.35}
+.dk-n{font-weight:700;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden}
+.dk-n>span:first-child{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dk-s{font-size:10px;opacity:.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-bar{height:5px;background:#020617;border-radius:3px;overflow:hidden;margin-top:3px}
+.dk-bar>i{display:block;height:100%}
+.dk-bar.mp{height:3px;margin-top:2px}
+#dk-info{grid-area:info;min-width:0;min-height:62px;display:flex;flex-direction:column;gap:3px;justify-content:center;overflow:hidden}
+.dk-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dk-two{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#94a3b8}
+.dk-sel{display:flex;gap:6px;align-items:center;min-width:0}
+.dk-sel>div{flex:1;min-width:0}
+.dk-sbtn{padding:8px 9px;border-radius:8px;font-size:11px;font-weight:700;white-space:nowrap}
+#dk-shop{grid-area:shop;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.dk-card{min-width:0;height:66px;border-width:1px;border-style:solid;border-radius:6px;padding:3px 5px;text-align:left;overflow:hidden;display:flex;flex-direction:column;gap:1px}
+.dk-card:disabled{opacity:.45}
+.dk-card.empty{border-style:dashed;border-color:#334155;color:#475569;align-items:center;justify-content:center}
+.dk-nm{font-weight:700;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:keep-all}
+.dk-wide,.dk-xwide{display:none}
+.dk-acts{grid-column:1/-1;display:flex;gap:6px;align-items:center;min-width:0}
+.dk-grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#94a3b8}
+.dk-btn{border-radius:8px;padding:9px 14px;font-weight:700;font-size:12px;white-space:nowrap}
+#dk-logbox{grid-area:log;min-height:0;overflow-y:auto;background:rgba(2,6,23,.7);border:1px solid #1e293b;border-radius:8px;padding:4px 8px;color:#cbd5e1}
+@media (orientation:portrait) and (max-height:620px){#dk-logbox{display:none}}
+@media (orientation:portrait) and (min-height:720px){.dk-grid{grid-auto-rows:40px}.dk-card{height:74px}#dk-stagebox{max-height:28dvh}}
+@media (orientation:landscape) and (min-width:560px){
+  #deck-view:not(.hidden){grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"head head" "main units" "shop shop"}
+  #dk-main{grid-area:main;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+  #dk-stagebox{flex:0 1 auto;min-height:0;max-height:none;align-self:auto}
+  #dk-info{flex:none}
+  #dk-logbox{flex:1 1 0}
+  #dk-shop{grid-template-columns:repeat(5,minmax(0,1fr)) auto}
+  .dk-acts:not(.dk-full){grid-column:auto;flex-direction:column;align-items:stretch;justify-content:center;gap:4px}
+  .dk-acts:not(.dk-full) .dk-grow{display:none}
+  .dk-acts:not(.dk-full) .dk-btn{padding:7px 12px}
+  .dk-wide{display:block}
+}
+@media (orientation:landscape) and (max-height:480px){#dk-logbox{display:none}}
+@media (orientation:landscape) and (min-width:900px) and (min-height:600px){
+  #deck-view:not(.hidden){font-size:13px;gap:8px}
+  .dk-lab,.dk-s{font-size:11px}
+  .dk-grid{grid-auto-rows:48px;gap:6px}
+  .dk-chip{padding:6px 8px}
+  .dk-card{height:104px;padding:6px 8px}
+  .dk-xwide{display:block;white-space:normal}
+  .dk-acts:not(.dk-full) .dk-btn{padding:12px 18px}
+}`;
+  { const st = document.createElement("style"); st.id = "dk-css"; st.textContent = CSS; document.head.appendChild(st); document.body.appendChild($("deck-view")); }
+
+  const bars = f => `<div class="dk-bar dk-hpbar"><i style="width:${pct(f.hp / f.maxHp)}%;background:${f.side === "ally" ? "#10b981" : "#dc2626"}"></i></div>${f.manaMax ? `<div class="dk-bar mp dk-mpbar"><i style="width:${pct(f.mana / f.manaMax)}%;background:#0ea5e9"></i></div>` : ""}`;
+  const pct = x => Math.max(0, Math.min(100, Math.round(x * 100)));
+  const emptyChip = text => `<div class="dk-chip empty">${text}</div>`;
+  const lineupOrder = list => list.slice().sort((a, b) => (ROLE[a.tpl.role].order - ROLE[b.tpl.role].order) || (b.tpl.def - a.tpl.def));
+  function unitChip(u) {
+    const sk = SKILLS[HERO_SKILL[u.tpl.name]];
+    return `<button onclick="DeckRun.select(${u.uid})" class="dk-chip ${STAR_COLORS[u.cost]} ${run.sel === u.uid ? "sel" : ""}">
+      <div class="dk-n"><span>${"★".repeat(u.star)} ${esc(u.tpl.name)}</span></div>
+      <div class="dk-s">${u.tpl.role}${sk ? " · " + sk.name : ""}</div></button>`;
   }
   function fighterChip(f) {
-    const dead = f.hp <= 0;
-    return `<div class="card rounded-lg p-2 ${dead ? "opacity-35" : ""}" data-fid="${f.id}">
-      <div class="flex justify-between text-[11px] mb-1"><span class="font-bold truncate ${f.side === "ally" ? "text-amber-100" : (f.isBoss ? "text-red-300" : "text-slate-200")}">${f.star ? "★".repeat(f.star) + " " : ""}${esc(f.name)}</span><span class="dk-hp ${f.side === "ally" ? "text-emerald-300" : "text-red-300"} font-bold">${dead ? "쓰러짐" : f.hp}</span></div>
-      <div class="dk-hpbar">${bar(f.hp / f.maxHp, f.side === "ally" ? "bg-emerald-500" : "bg-red-600")}</div>
-      ${f.manaMax ? `<div class="dk-mpbar mt-1">${bar(f.mana / f.manaMax, "bg-sky-500")}</div>` : ""}
-    </div>`;
+    return `<div class="dk-chip dk-plain ${f.hp <= 0 ? "dead" : ""}" data-fid="${f.id}">
+      <div class="dk-n"><span style="color:${f.side === "ally" ? "#fef3c7" : (f.isBoss ? "#fca5a5" : "#e2e8f0")}">${f.star ? "★".repeat(f.star) + " " : ""}${esc(f.name)}</span><span class="dk-hp" style="color:${f.side === "ally" ? "#6ee7b7" : "#fca5a5"}">${f.hp <= 0 ? "✕" : f.hp}</span></div>${bars(f)}</div>`;
   }
+  const pad = (cells, n, text) => cells.concat(Array(Math.max(0, n - cells.length)).fill(emptyChip(text || ""))).join("");
+  const logLines = n => run.log.slice(0, n).map(l => `<div class="dk-line">${esc(l)}</div>`).join("");
   function renderFightBars() {
     const b = run.battle; if (!b) return;
     b.allies.concat(b.enemies).forEach(f => {
       const el = document.querySelector(`[data-fid="${f.id}"]`); if (!el) return;
-      el.classList.toggle("opacity-35", f.hp <= 0);
-      el.querySelector(".dk-hp").textContent = f.hp <= 0 ? "쓰러짐" : f.hp + (f.shield > 0 ? ` (+${f.shield})` : "");
-      el.querySelector(".dk-hpbar").innerHTML = bar(f.hp / f.maxHp, f.side === "ally" ? "bg-emerald-500" : "bg-red-600");
-      const mp = el.querySelector(".dk-mpbar"); if (mp) mp.innerHTML = bar(f.mana / f.manaMax, "bg-sky-500");
+      el.classList.toggle("dead", f.hp <= 0);
+      el.querySelector(".dk-hp").textContent = f.hp <= 0 ? "✕" : f.hp + (f.shield > 0 ? `+${f.shield}` : "");
+      el.querySelector(".dk-hpbar>i").style.width = pct(f.hp / f.maxHp) + "%";
+      const mp = el.querySelector(".dk-mpbar>i"); if (mp) mp.style.width = pct(f.mana / f.manaMax) + "%";
     });
     const t = $("dk-time"); if (t) t.textContent = `${Math.max(0, Math.ceil(TIME_LIMIT - b.t))}초`;
-    const lg = $("dk-log"); if (lg) lg.innerHTML = run.log.map(l => `<div class="text-slate-300">${esc(l)}</div>`).join("");
+    $("dk-info").innerHTML = logLines(4); $("dk-logbox").innerHTML = logLines(40);
+  }
+  let previewSig = null;
+  function previewStage() { // 준비 중에도 무대에 지금 전열과 다음 적을 세워 둔다
+    const sig = run.wave + ":" + lineupOrder(run.board).map(u => u.uid + "." + u.star).join(",");
+    if (sig === previewSig || !window.BattleFX) return; previewSig = sig;
+    const allies = lineup(run.board), enemies = waveEnemies(run.idx, run.wave);
+    window.BattleFX.begin({ canvasId: "dk-stage", keepOrder: true, mode: "HUNT", allies: allies.map(u => ({ id: u.id.slice(2), role: u.role, star: u.star, hp: u.hp, maxHp: u.maxHp })), enemies: enemies.map(e => ({ id: e.id, name: e.name, isBoss: e.isBoss, hp: e.hp, maxHp: e.maxHp })) });
   }
   function render() {
     if (!run) return;
-    const fighting = run.phase === "fight", P = deckPower();
-    $("dk-head").innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-700">
-      <div><span class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[11px] font-bold">🃏 덱 원정 (시험판)</span>
-        <h2 class="font-serif-kr font-bold text-lg text-amber-100 mt-0.5">${esc(Game.stageIdxToLabel(run.idx))} · 전투 ${run.wave + 1}/${WAVES}</h2></div>
-      <div class="flex items-center gap-2 text-xs"><span class="text-yellow-300 font-bold">원정 자금 ${run.gold}G</span>
-        ${fighting ? `<span id="dk-time" class="text-slate-400">${TIME_LIMIT}초</span>` : ""}
-        <button onclick="DeckRun.toggleSpeed()" class="btn-iron px-3 py-1.5 rounded-lg font-bold">⏩ ${run.speed}x</button>
-        ${fighting ? "" : `<button onclick="DeckRun.exit()" class="btn-crimson px-3 py-1.5 rounded-lg">${run.phase === "over" ? "성으로 귀환" : "원정 포기"}</button>`}</div></div>`;
-    let body = "";
-    if (run.phase === "prep") {
-      const next = waveEnemies(run.idx, run.wave);
-      body += `<div class="card rounded-xl p-3 space-y-2"><div class="flex justify-between items-center text-xs"><b class="text-sky-300">🛒 상점 · 덱에 남은 카드 ${run.deck.length}장</b>
-          <button onclick="DeckRun.reroll()" ${run.gold < REROLL_COST ? "disabled" : ""} class="btn-iron px-3 py-1.5 rounded-lg">🔄 리롤 (${REROLL_COST}G)</button></div>
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">${run.shop.map((c, i) => { if (!c) return `<div class="rounded-lg border border-dashed border-slate-700 p-2 text-[11px] text-slate-500 text-center">구매함</div>`;
-          const s = heroStats(c.tpl, 1), sk = SKILLS[s.skill], have = owned().filter(u => u.tpl.name === c.tpl.name && u.star === 1).length, ok = run.gold >= c.cost && canHold(c);
-          return `<button onclick="DeckRun.buy(${i})" ${ok ? "" : "disabled"} class="card rounded-lg p-2 text-left ${STAR_COLORS[c.cost]} ${ok ? "" : "opacity-50"}">
-            <div class="flex justify-between text-[11px] font-bold"><span class="truncate">${esc(c.tpl.name)}</span><span>${c.cost}G</span></div>
-            <div class="text-[10px] opacity-80">${c.tpl.role} · 체력 ${s.maxHp} · 공격 ${s.ad}</div>
-            <div class="text-[10px] opacity-70">${sk ? `<b>${sk.name}</b> ${sk.desc}` : ""}</div>
-            ${have ? `<div class="text-[10px] text-amber-300 font-bold mt-0.5">보유 ${have}장${have === 2 ? " → 사면 ★★" : ""}</div>` : ""}</button>`; }).join("")}</div></div>`;
-      body += `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="space-y-2"><div class="text-xs font-bold text-sky-300">🛡️ 전장 ${run.board.length}/${cap()}명 <span class="text-slate-400 font-normal">· 자리는 직업이 정한다 (전사 → 궁수 → 마법사 → 사제)</span></div>
-          <div class="grid grid-cols-2 gap-2">${lineupOrder(run.board).map(u => unitChip(u, "board")).join("") || `<div class="text-[11px] text-slate-500 col-span-2">상점에서 영웅을 사면 여기에 선다.</div>`}</div>
-          <div class="text-xs font-bold text-slate-300">🪑 대기석 ${run.bench.length}/${BENCH_CAP}</div>
-          <div class="grid grid-cols-2 gap-2">${run.bench.map(u => unitChip(u, "bench")).join("") || `<div class="text-[11px] text-slate-500 col-span-2">비어 있음</div>`}</div></div>
-        <div class="space-y-2"><div class="text-xs font-bold text-red-300">👹 다음 적 ${next.length}마리</div>
-          <div class="space-y-1">${next.map(e => `<div class="card rounded-lg px-2 py-1.5 text-[11px] flex justify-between"><span class="${e.isBoss ? "text-red-300 font-bold" : "text-slate-200"}">${esc(e.name)}</span><span class="text-slate-400">체력 ${e.maxHp} · 공격 ${e.ad}</span></div>`).join("")}</div>
-          <button onclick="DeckRun.fight()" ${run.board.length ? "" : "disabled"} class="btn-gold w-full px-4 py-2.5 rounded-xl text-sm">⚔️ 전투 시작</button>
-          <p class="text-[10px] text-slate-500">같은 영웅 3장이면 별이 오른다(체력·공격 ×${STAR_K}). 전투마다 자금 +${WAVE_GOLD}G, 전장 인원 ${BOARD_CAP.join(" → ")}명.${P > 1 ? ` 개척 보정으로 덱 전체 ×${P.toFixed(2)}.` : ""}</p></div></div>`;
+    const ph = run.phase, fighting = ph === "fight", P = deckPower();
+    if (!owned().some(u => u.uid === run.sel)) run.sel = null;
+    $("dk-head").innerHTML = `<div class="dk-title">🃏 ${esc(Game.stageIdxToLabel(run.idx))} · 전투 ${run.wave + 1}/${WAVES}</div>
+      <span class="dk-gold">💰 ${run.gold}G</span>${fighting ? `<span id="dk-time">${TIME_LIMIT}초</span>` : ""}
+      <button onclick="DeckRun.toggleSpeed()" class="btn-iron dk-hbtn">⏩ ${run.speed}x</button>
+      ${fighting ? "" : `<button onclick="DeckRun.exit()" class="btn-crimson dk-hbtn">${ph === "over" ? "귀환" : "포기"}</button>`}`;
+
+    if (ph === "prep") {
+      const c = cap(), board = lineupOrder(run.board), cells = [];
+      for (let i = 0; i < 6; i++) cells.push(board[i] ? unitChip(board[i]) : i < c ? emptyChip("빈 자리") : emptyChip(`🔒 전투 ${BOARD_CAP.findIndex(x => x > i) + 1}부터`));
+      $("dk-units").innerHTML = `<div class="dk-lab"><span style="color:#7dd3fc">🛡️ 전장 ${run.board.length}/${c} (앞줄부터)</span><span>전사 → 궁수 → 마법사 → 사제</span></div><div class="dk-grid">${cells.join("")}</div>
+        <div class="dk-lab"><span style="color:#cbd5e1">🪑 대기석 ${run.bench.length}/${BENCH_CAP}</span><span>같은 영웅 3장 = ★ (체력·공격 ×${STAR_K})</span></div><div class="dk-grid">${pad(run.bench.map(unitChip), BENCH_CAP)}</div>`;
+
+      const next = waveEnemies(run.idx, run.wave), groups = {}; next.forEach(e => { groups[e.name] = (groups[e.name] || 0) + 1; });
+      const rng = (k) => { const v = next.map(e => e[k]), a = Math.min(...v), z = Math.max(...v); return a === z ? a : `${a}~${z}`; };
+      let info = `<div class="dk-line"><b style="color:#fca5a5">👹 다음 적 ${next.length}마리</b> <span style="color:#94a3b8">체력 ${rng("maxHp")} · 공격 ${rng("ad")} ·</span> ${Object.entries(groups).map(([n, k]) => esc(n) + (k > 1 ? "×" + k : "")).join(", ")}</div>`;
+      const u = owned().find(x => x.uid === run.sel);
+      if (u) {
+        const s = heroStats(u.tpl, u.star), sk = SKILLS[s.skill], onBoard = run.board.includes(u), canMove = onBoard ? run.bench.length < BENCH_CAP : run.board.length < c;
+        info += `<div class="dk-sel"><div><div class="dk-line"><b style="color:#fde68a">${"★".repeat(u.star)} ${esc(u.tpl.name)}</b> ${u.tpl.role} · ${u.cost}코 · 체력 ${s.maxHp} · 공격 ${s.ad}</div>
+          <div class="dk-two">${sk ? `<b style="color:#7dd3fc">${sk.name}</b> ${sk.desc}` : ""}</div></div>
+          <button onclick="DeckRun.moveSel()" ${canMove ? "" : "disabled"} class="btn-iron dk-sbtn">${onBoard ? "↓ 대기석" : (canMove ? "↑ 전장" : "전장 가득")}</button>
+          <button onclick="DeckRun.sellSel()" class="btn-crimson dk-sbtn">판매 +${u.cost * Math.pow(3, u.star - 1)}G</button></div>`;
+      } else info += `<div class="dk-two">영웅을 누르면 스킬 설명과 이동·판매 버튼이 나온다. 전투마다 자금 +${WAVE_GOLD}G, 전장 인원 ${BOARD_CAP.join(" → ")}명.${P > 1 ? ` 개척 보정으로 덱 전체 ×${P.toFixed(2)}.` : ""}</div>`;
+      $("dk-info").innerHTML = info;
+
+      $("dk-shop").style.display = "";
+      $("dk-shop").innerHTML = run.shop.map((cd, i) => {
+        if (!cd) return `<div class="dk-card empty">구매함</div>`;
+        const s = heroStats(cd.tpl, 1), sk = SKILLS[s.skill], have = owned().filter(x => x.tpl.name === cd.tpl.name && x.star === 1).length, ok = run.gold >= cd.cost && canHold(cd);
+        return `<button onclick="DeckRun.buy(${i})" ${ok ? "" : "disabled"} class="dk-card ${STAR_COLORS[cd.cost]}">
+          <div class="dk-n"><span>${cd.cost}G · ${cd.tpl.role}</span>${have ? `<span style="color:#fcd34d">${have}/3</span>` : ""}</div>
+          <div class="dk-nm">${esc(cd.tpl.name)}</div>
+          <div class="dk-s">${sk ? sk.name : ""}</div>
+          <div class="dk-s dk-wide">체력 ${s.maxHp} · 공격 ${s.ad}</div>
+          <div class="dk-s dk-xwide">${sk ? sk.desc : ""}</div></button>`;
+      }).join("") + `<div class="dk-acts"><span class="dk-grow">🛒 덱에 남은 카드 ${run.deck.length}장</span>
+        <button onclick="DeckRun.reroll()" ${run.gold < REROLL_COST ? "disabled" : ""} class="btn-iron dk-btn">🔄 리롤 ${REROLL_COST}G</button>
+        <button onclick="DeckRun.fight()" ${run.board.length ? "" : "disabled"} class="btn-gold dk-btn">⚔️ 전투 시작</button></div>`;
+      previewStage();
     } else {
       const b = run.battle;
-      body += `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="space-y-2"><div class="text-xs font-bold text-sky-300">🛡️ 아군 (앞줄부터)</div><div class="grid grid-cols-2 gap-2">${b.allies.map(fighterChip).join("")}</div></div>
-        <div class="space-y-2"><div class="text-xs font-bold text-red-300">👹 적</div><div class="grid grid-cols-2 gap-2">${b.enemies.map(fighterChip).join("")}</div></div></div>`;
-      if (run.phase === "between") body += `<div class="flex justify-end"><button onclick="DeckRun.nextWave()" class="btn-gold px-6 py-2.5 rounded-xl text-sm">다음 전투 준비 (자금 +${WAVE_GOLD}G, 전장 ${BOARD_CAP[run.wave + 1]}명)</button></div>`;
-      if (run.phase === "over") body += `<div class="card rounded-xl p-3 text-sm ${run.result === "clear" ? "border-amber-500/60 text-amber-200" : "border-red-900 text-red-300"}">${run.result === "clear" ? `🚩 원정 성공! 골드 +${run.reward.gold}G, 명성 +${run.reward.fame}${run.reward.first ? " (최초 개척)" : ""}` : "💀 원정 실패. 덱 원정에서는 영웅이 영구 사망하지 않는다."}</div>`;
+      $("dk-units").innerHTML = `<div class="dk-lab"><span style="color:#7dd3fc">🛡️ 아군 (앞줄부터)</span><span>초록 체력 · 파랑 마나</span></div><div class="dk-grid">${pad(b.allies.map(fighterChip), 6)}</div>
+        <div class="dk-lab"><span style="color:#fca5a5">👹 적</span><span></span></div><div class="dk-grid">${pad(b.enemies.map(fighterChip), 6)}</div>`;
+      $("dk-info").innerHTML = logLines(4);
+      const shop = $("dk-shop"); shop.style.display = fighting ? "none" : "";
+      if (ph === "between") shop.innerHTML = `<div class="dk-acts dk-full"><span class="dk-grow" style="color:#86efac">✅ ${run.wave + 1}번째 전투 승리</span><button onclick="DeckRun.nextWave()" class="btn-gold dk-btn">다음 전투 준비 (+${WAVE_GOLD}G · 전장 ${BOARD_CAP[run.wave + 1]}명)</button></div>`;
+      else if (ph === "over") shop.innerHTML = `<div class="dk-acts dk-full"><span class="dk-grow" style="color:${run.result === "clear" ? "#fde68a" : "#fca5a5"};font-weight:700;font-size:12px">${run.result === "clear" ? `🚩 원정 성공! 골드 +${run.reward.gold}G · 명성 +${run.reward.fame}${run.reward.first ? " (최초 개척)" : ""}` : "💀 원정 실패 (덱 원정에서는 영웅을 잃지 않는다)"}</span><button onclick="DeckRun.exit()" class="btn-gold dk-btn">성으로 귀환</button></div>`;
+      else shop.innerHTML = "";
     }
-    body += `<div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3"><div class="text-[11px] font-bold text-slate-400 mb-1.5">📜 원정 기록</div><div id="dk-log" class="h-28 overflow-y-auto space-y-1 text-xs pr-1">${run.log.map(l => `<div class="text-slate-300">${esc(l)}</div>`).join("")}</div></div>`;
-    $("dk-body").innerHTML = body;
+    $("dk-logbox").innerHTML = logLines(40);
     UI.renderHeaderAndSidebar();
   }
-  const lineupOrder = list => list.slice().sort((a, b) => (ROLE[a.tpl.role].order - ROLE[b.tpl.role].order) || (b.tpl.def - a.tpl.def));
 
   /* ---------- 균형 시험용: 화면 없이 원정을 n번 돌려 성공률을 본다 ---------- */
   function simulate(stageIdx, n) {
@@ -344,5 +437,5 @@
   const origSwitch = UI.switchTab.bind(UI);
   UI.switchTab = function (tabId) { if (run) return; origSwitch(tabId); };
 
-  window.DeckRun = { start, buy, reroll, toggle, sell, fight, nextWave, toggleSpeed, exit, simulate, _rules: { WAVES, BOARD_CAP, ODDS, COPIES, SKILLS, ROLE } };
+  window.DeckRun = { start, buy, reroll, toggle, sell, select, moveSel, sellSel, fight, nextWave, toggleSpeed, exit, simulate, _rules: { WAVES, BOARD_CAP, ODDS, COPIES, SKILLS, ROLE } };
 })();

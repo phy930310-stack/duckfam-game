@@ -269,13 +269,16 @@
         </div>
       </section>
 
-      <!-- 덱 원정 (deckrun.js가 그린다. 롤체식 상점 + 킹스레이드식 실시간 전투 시험판) -->
-      <section id="deck-view" class="hidden space-y-3">
+      <!-- 덱 원정 (deckrun.js가 그린다. 원정 중에는 화면 전체를 덮는 한 화면 배치. 모양은 deckrun.js 안의 CSS) -->
+      <section id="deck-view" class="hidden">
         <div id="dk-head"></div>
-        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2 overflow-hidden">
-          <canvas id="dk-stage" width="320" height="132" style="display:block;width:100%;image-rendering:pixelated;image-rendering:crisp-edges;border-radius:8px" aria-label="덱 원정 전투 장면"></canvas>
+        <div id="dk-main">
+          <div id="dk-stagebox"><canvas id="dk-stage" width="320" height="132" aria-label="덱 원정 전투 장면"></canvas></div>
+          <div id="dk-info"></div>
+          <div id="dk-logbox"></div>
         </div>
-        <div id="dk-body" class="space-y-3"></div>
+        <div id="dk-units"></div>
+        <div id="dk-shop"></div>
       </section>
 
       <!-- TAB 1: 성 & 영웅 관리 -->

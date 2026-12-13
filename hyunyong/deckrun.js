@@ -253,7 +253,7 @@ html.dk-open,body.dk-open{overflow:hidden}
 #dk-head .dk-gold{color:#fde047;font-weight:700;font-size:13px}
 #dk-time{color:#94a3b8;min-width:2.6em;text-align:right}
 .dk-hbtn{padding:6px 10px;border-radius:8px;font-size:11px;font-weight:700}
-#dk-stagebox{grid-area:stage;align-self:start;position:relative;width:100%;aspect-ratio:320/132;max-height:25dvh;background:#0f1222;border:1px solid #1e293b;border-radius:8px;overflow:hidden}
+#dk-stagebox{grid-area:stage;align-self:start;position:relative;width:100%;aspect-ratio:320/132;min-height:92px;max-height:25vh;max-height:25dvh;background:#0f1222;border:1px solid #1e293b;border-radius:8px;overflow:hidden}
 #dk-stage{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;image-rendering:pixelated;image-rendering:crisp-edges}
 #dk-units{grid-area:units;min-width:0;min-height:0;display:flex;flex-direction:column;gap:3px}
 .dk-lab{font-weight:700;font-size:10px;display:flex;justify-content:space-between;gap:6px;white-space:nowrap;overflow:hidden}
@@ -287,11 +287,11 @@ html.dk-open,body.dk-open{overflow:hidden}
 .dk-btn{border-radius:8px;padding:9px 14px;font-weight:700;font-size:12px;white-space:nowrap}
 #dk-logbox{grid-area:log;min-height:0;overflow-y:auto;background:rgba(2,6,23,.7);border:1px solid #1e293b;border-radius:8px;padding:4px 8px;color:#cbd5e1}
 @media (orientation:portrait) and (max-height:620px){#dk-logbox{display:none}}
-@media (orientation:portrait) and (min-height:720px){.dk-grid{grid-auto-rows:40px}.dk-card{height:74px}#dk-stagebox{max-height:28dvh}}
+@media (orientation:portrait) and (min-height:720px){.dk-grid{grid-auto-rows:40px}.dk-card{height:74px}#dk-stagebox{max-height:28vh;max-height:28dvh}}
 @media (orientation:landscape) and (min-width:560px){
   #deck-view:not(.hidden){grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"head head" "main units" "shop shop"}
   #dk-main{grid-area:main;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
-  #dk-stagebox{flex:0 1 auto;min-height:0;max-height:none;align-self:auto}
+  #dk-stagebox{flex:0 1 auto;min-height:92px;max-height:none;align-self:auto}
   #dk-info{flex:none}
   #dk-logbox{flex:1 1 0}
   #dk-shop{grid-template-columns:repeat(5,minmax(0,1fr)) auto}
@@ -311,6 +311,28 @@ html.dk-open,body.dk-open{overflow:hidden}
   .dk-acts:not(.dk-full) .dk-btn{padding:12px 18px}
 }`;
   { const st = document.createElement("style"); st.id = "dk-css"; st.textContent = CSS; document.head.appendChild(st); document.body.appendChild($("deck-view")); }
+
+  /* ---------- 도트 무대가 안 뜰 때: 빈 상자로 두지 않고 이유를 적어 준다 ---------- */
+  const fxErrors = [];
+  window.addEventListener("error", e => {
+    const t = e.target;
+    if (t && t.tagName === "SCRIPT") { if (/battlefx|pixelfx/.test(t.src || "")) fxErrors.push("파일을 읽지 못함: " + (t.src || "").split("/").pop().split("?")[0]); }
+    else if (e.message && /battlefx|pixelfx/.test(e.filename || "")) fxErrors.push(e.message + " @" + (e.filename || "").split("/").pop().split("?")[0] + ":" + e.lineno);
+  }, true);
+  function stageNote() {
+    let why = "";
+    if (location.protocol === "file:") why = "파일을 직접 열면 도트 무대가 나오지 않습니다. github.io 주소로 열어 주세요.";
+    else if (fxErrors.length) why = fxErrors.slice(-2).join(" / ");
+    else if (!window.BattleFX && document.readyState === "complete") why = "무대 모듈이 실행되지 않았습니다.";
+    ["dk-stage", "bt-stage"].forEach(id => {
+      const cv = document.getElementById(id), box = cv && cv.parentElement; if (!box) return;
+      let n = box.querySelector(".fx-note");
+      if (!why) { if (n) n.remove(); return; }
+      if (!n) { n = document.createElement("div"); n.className = "fx-note"; n.style.cssText = "position:absolute;left:6px;right:6px;top:6px;z-index:2;font-size:11px;line-height:1.35;color:#fecaca;background:rgba(2,6,23,.9);border:1px solid #7f1d1d;border-radius:6px;padding:5px 7px;word-break:break-all;text-align:left"; if (getComputedStyle(box).position === "static") box.style.position = "relative"; box.appendChild(n); }
+      n.textContent = "⚠ 도트 무대를 불러오지 못했습니다. " + why + " [" + location.host + " · " + navigator.userAgent.replace("Mozilla/5.0 ", "").slice(0, 120) + "]";
+    });
+  }
+  window.addEventListener("load", () => setTimeout(() => { stageNote(); if (run && run.phase === "prep") previewStage(); }, 2500));
 
   const bars = f => `<div class="dk-bar dk-hpbar"><i style="width:${pct(f.hp / f.maxHp)}%;background:${f.side === "ally" ? "#10b981" : "#dc2626"}"></i></div>${f.manaMax ? `<div class="dk-bar mp dk-mpbar"><i style="width:${pct(f.mana / f.manaMax)}%;background:#0ea5e9"></i></div>` : ""}`;
   const pct = x => Math.max(0, Math.min(100, Math.round(x * 100)));
@@ -400,6 +422,7 @@ html.dk-open,body.dk-open{overflow:hidden}
       else shop.innerHTML = "";
     }
     $("dk-logbox").innerHTML = logLines(40);
+    stageNote();
     UI.renderHeaderAndSidebar();
   }
 
